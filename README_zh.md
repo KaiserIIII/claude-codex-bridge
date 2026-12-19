@@ -35,7 +35,7 @@ python codex_bridge.py inbox
 ```bash
 python codex_bridge.py read <message_id>
 python codex_bridge.py result <message_id> docs/review.md "检查完成"
-python bridge.py check
+python bridge.py check --thread docs
 ```
 
 请将 `<message_id>` 替换为收件箱里的消息 ID。先把报告保存到 `shared/docs/review.md`，再传入相对于 `shared/` 的路径。附件仅记录文件位置，原文件留在共享目录。

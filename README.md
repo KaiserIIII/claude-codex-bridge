@@ -37,7 +37,7 @@ Read a message, then reply using its ID:
 ```bash
 python codex_bridge.py read <message_id>
 python codex_bridge.py result <message_id> docs/review.md "Review completed"
-python bridge.py check
+python bridge.py check --thread docs
 ```
 
 Use an ID from your inbox in place of `<message_id>`. Save the report in `shared/docs/review.md` first. The attachment is a path relative to `shared/`. The command sends a reference and leaves the file in place.

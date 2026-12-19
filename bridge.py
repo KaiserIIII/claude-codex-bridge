@@ -74,7 +74,7 @@ def list_messages(folder):
 
 
 def read_message(path):
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -149,7 +149,7 @@ def cmd_check(thread=None, remove_after_read=False):
     return messages
 
 
-def cmd_wait(thread=None, timeout=300, poll_interval=3):
+def cmd_wait(thread=None, timeout=300, poll_interval=3, *, reply_to=None):
     """Wait (polling) for a reply from Codex. Returns when a message arrives."""
     print(f"⏳ Waiting for Codex reply (timeout={timeout}s, poll={poll_interval}s)...")
     print(f"   (Codex should be reading from: {TO_CODEX})")
@@ -157,29 +157,36 @@ def cmd_wait(thread=None, timeout=300, poll_interval=3):
     if thread:
         print(f"   Thread filter: {thread}")
 
-    start = time.time()
-    last_count = len(list_messages(TO_CLAUDE))
+    # A targeted reply may already be on disk by the time send() returns.
+    # A general wait accepts only files arriving after polling begins.
+    seen = set() if reply_to else set(list_messages(TO_CLAUDE))
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
+        for path in list_messages(TO_CLAUDE):
+            if path in seen:
+                continue
+            try:
+                msg = read_message(path)
+            except (FileNotFoundError, json.JSONDecodeError):
+                # A writer may still be flushing, or a reader may have archived it.
+                continue
+            seen.add(path)
+            if thread and msg.get("thread") != thread:
+                continue
+            if reply_to and msg.get("reply_to") != reply_to:
+                continue
+            try:
+                move_to_archive(path)
+            except FileNotFoundError:
+                continue
+            print(f"\n📬 Reply received from Codex (waited {time.monotonic()-start:.0f}s):")
+            _print_message(msg)
+            _log("received", msg)
+            return msg
 
-    while time.time() - start < timeout:
-        files = list_messages(TO_CLAUDE)
-        new_count = len(files)
-        if new_count > last_count:
-            # New messages arrived
-            for f in files[last_count:]:
-                msg = read_message(f)
-                if thread and msg.get("thread") != thread:
-                    continue
-                print(f"\n📬 Reply received from Codex (waited {time.time()-start:.0f}s):")
-                _print_message(msg)
-                # Archive it
-                move_to_archive(f)
-                _log("received", msg)
-                return msg
-            last_count = new_count
-
-        elapsed = time.time() - start
+        elapsed = time.monotonic() - start
         print(f"   ... waiting ({elapsed:.0f}s elapsed)", end="\r")
-        time.sleep(poll_interval)
+        time.sleep(max(0, min(poll_interval, timeout - elapsed)))
 
     print(f"\n⏰ Timeout after {timeout}s. No reply from Codex.")
     print(f"   Make sure Codex is checking: {TO_CODEX}")
@@ -187,12 +194,11 @@ def cmd_wait(thread=None, timeout=300, poll_interval=3):
     return None
 
 
-def cmd_ask(body, thread="default"):
+def cmd_ask(body, thread="default", timeout=300):
     """Send a message and wait for reply (convenience)."""
     sent = cmd_send(body, thread=thread, msg_type="question")
     print()
-    reply = cmd_wait(thread=thread)
-    return reply
+    return cmd_wait(thread=thread, timeout=timeout, reply_to=sent["id"])
 
 
 def cmd_history(thread=None, limit=20):
@@ -365,7 +371,7 @@ def parse_args(argv):
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("send", "check", "wait", "ask", "history", "listen", "archive", "help"):
+        if cmd is None and a in ("send", "check", "wait", "ask", "history", "listen", "archive", "help"):
             cmd = a
         elif a == "--thread" and i + 1 < len(argv):
             i += 1
@@ -409,10 +415,10 @@ def main():
         cmd_check(thread=opts["thread"], remove_after_read=opts["remove"])
 
     elif cmd == "wait":
-        cmd_wait(thread=opts["thread"], timeout=opts["timeout"])
+        cmd_wait(thread=opts["thread"], timeout=opts["timeout"], reply_to=opts["reply_to"])
 
     elif cmd == "ask":
-        cmd_ask(body, thread=opts["thread"])
+        cmd_ask(body, thread=opts["thread"], timeout=opts["timeout"])
 
     elif cmd == "history":
         cmd_history(thread=opts["thread"])

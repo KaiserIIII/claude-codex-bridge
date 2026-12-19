@@ -111,6 +111,45 @@ class FreshCheckoutTests(unittest.TestCase):
 
 
 class BridgeRoundTripTests(unittest.TestCase):
+    def test_ask_collects_an_immediate_reply_only_for_the_sent_question(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            dirs = dict(TO_CODEX=str(root / "to-codex"), TO_CLAUDE=str(root / "to-claude"),
+                        SHARED=str(root / "shared"))
+            with patch.multiple(bridge, ARCHIVE=str(root / "archive"), LOGS=str(root / "logs"),
+                                **dirs), patch.multiple(codex_bridge, **dirs):
+                send = bridge.cmd_send
+                first = send("Earlier", thread="docs")
+
+                def instant_response(*args, **kwargs):
+                    current = send(*args, **kwargs)
+                    with patch.object(codex_bridge, "make_id", side_effect=["msg_a", "msg_z"]):
+                        codex_bridge.write_reply(first["id"], "unrelated")
+                        codex_bridge.write_reply(current["id"], "answer")
+                    return current
+
+                with patch.object(bridge, "cmd_send", side_effect=instant_response), \
+                     patch.object(bridge.time, "sleep", side_effect=AssertionError("missed reply")):
+                    reply = bridge.cmd_ask("Current", thread="docs")
+                self.assertEqual(reply["body"], "answer")
+                self.assertTrue((root / "to-claude/msg_a.json").exists())
+                self.assertTrue((root / "archive/msg_z.json").exists())
+
+    def test_wait_finds_an_earlier_sorting_name_when_mailbox_size_stays_equal(self):
+        payload = dict(id="msg_a", thread="review", body="ok", type="result")
+        payload["from"] = "codex"
+        with patch.object(bridge, "list_messages", side_effect=[["msg_z"], ["msg_a"]]), \
+             patch.object(bridge, "read_message", return_value=payload), \
+             patch.object(bridge, "move_to_archive") as archive, patch.object(bridge, "_log"), \
+             patch.object(bridge.time, "sleep", side_effect=AssertionError("missed replacement")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bridge.cmd_wait(thread="review", timeout=1), payload)
+            archive.assert_called_once_with("msg_a")
+
+    def test_cli_preserves_reserved_words_in_body(self):
+        cmd, body, opts = bridge.parse_args(["send", "wait", "--thread", "docs"])
+        self.assertEqual((cmd, body, opts["thread"]), ("send", "wait", "docs"))
+
     def test_all_entry_points_use_the_same_checkout_by_default(self):
         root = Path(__file__).resolve().parents[1]
         for module in (bridge, codex_bridge, auto_daemon):

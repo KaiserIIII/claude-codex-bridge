@@ -1,121 +1,68 @@
-# Claude ↔ Codex 桥接使用指南
+# 本地文件桥接指南
 
-## 原理
+在两端打开同一份仓库，使用 Python 3.10 或更高版本。命令都从仓库根目录执行。每条消息都是一个 JSON 文件，消息和附件保留在本机，双方需要对共享目录有相应的读写权限。
 
-Claude 和 Codex 无法直接通信，但它们都能读写文件。这个桥接系统让它们通过 `F:\TEST\claude-codex-bridge\` 共享文件夹交换 JSON 消息。
+## 第一次收发
 
-```
-┌─────────────────┐         ┌──────────────────────┐         ┌─────────────────┐
-│    Claude        │         │   F:\TEST\claude-     │         │    Codex         │
-│  (ClaudeDesktop) │         │   codex-bridge\       │         │  (CodexDesktop)  │
-│                  │         │                      │         │                  │
-│  bridge.py ──────┼───写──→ │  to-codex/  ───读──→ │         │                  │
-│                  │         │                      │         │                  │
-│  bridge.py ←──读─┼─────── │  to-claude/ ←───写─── │  codex_bridge.py │
-└─────────────────┘         └──────────────────────┘         └─────────────────┘
-```
+1. 在发送端创建一个名为 `docs` 的线程。
 
-## 第一步：让两个软件都能访问 `F:\TEST`
-
-### Claude 端（已就绪）
-
-我已连接到 `F:\TEST`，可以直接通过 bash 运行 bridge.py。
-
-### Codex 端（需要你做）
-
-1. 在 Codex Desktop 中，把工作目录设置为 `F:\TEST\claude-codex-bridge`
-2. 或者在 Codex 中打开该文件夹
-
-## 第二步：典型工作流
-
-### 场景 A：Claude 分配任务，Codex 执行
-
-**Claude 端（我帮你运行）：**
-```bash
-# Claude 向 Codex 发送任务
-python3 /sessions/modest-loving-ride/mnt/TEST/claude-codex-bridge/bridge.py send "请运行 shared/camp_exp/scripts/train.py 超参数扫描，learning rate 范围 1e-5 ~ 1e-3，5个点" --thread camp_exp
-```
-
-**Codex 端（你对 Codex 说）：**
-> 检查 F:\TEST\claude-codex-bridge\to-codex 里的消息，按消息内容工作。完成后把结果写成 JSON 放到 to-claude 文件夹，reply_to 设为原消息的 id。
-
-或者手动：
-```bash
-python3 codex_bridge.py inbox                          # 查看消息
-python3 codex_bridge.py read msg_20260726_143022_xxx  # 读取完整内容
-# ... 执行任务 ...
-python3 codex_bridge.py reply msg_20260726_143022_xxx "训练完成。最佳 lr=1e-4，acc=0.87"
-```
-
-**Claude 端（我帮你检查）：**
-```bash
-python3 bridge.py check --thread camp_exp    # 查看回复
-```
-
-### 场景 B：一问一答
-
-**Claude 端：**
-```bash
-# 发送问题并等待回答（自动轮询，最长等5分钟）
-python3 bridge.py ask "你觉得 CAMP 项目的 MoE projector 应该用什么初始化策略？" --thread camp_design
-```
-
-**Codex 端：** 读取消息 → 思考 → 回复。
-
-### 场景 C：Codex 跑完实验，Claude 分析
-
-1. Codex 跑实验，把结果数据写进 `shared/camp_exp/results/metrics.json`
-2. Codex 通过 bridge 通知 Claude：
    ```bash
-   python3 codex_bridge.py reply msg_xxx "实验结果在 shared/camp_exp/results/"
-   ```
-3. Claude 读取结果文件，分析并反馈：
-   ```bash
-   # 我读取结果，然后回复 Codex 下一步指令
+   python bridge.py send "请检查 README 中的项目链接" --thread docs
    ```
 
-## 消息类型速查
+2. 在接收端查看收件箱。从输出里复制真实 ID，在下文中替换 `MESSAGE_ID`。
 
-| 类型 | 谁发谁收 | 含义 |
-|------|----------|------|
-| `task` | Claude→Codex | 分配任务 |
-| `question` | 双向 | 提问 |
-| `clarification` | 双向 | 澄清/追问 |
-| `result` | Codex→Claude | 返回结果 |
-| `done` | Codex→Claude | 任务完成 |
-| `error` | 双向 | 报错 |
+   ```bash
+   python codex_bridge.py inbox
+   python codex_bridge.py read MESSAGE_ID
+   ```
 
-## 高级用法
+3. 核对任务和文件权限。处理完毕后，发送文本回复。
 
-### 长时间监听模式
+   ```bash
+   python codex_bridge.py reply MESSAGE_ID "已检查项目链接"
+   ```
 
-Codex 端持续监听 Claude 的消息：
+   如果有报告，先将文件保存在 `shared/docs/review.md`，再用下面的命令发送文件引用。路径相对于 `shared/`，含空格的路径请加引号。
+
+   ```bash
+   python codex_bridge.py result MESSAGE_ID "docs/review.md" "报告已写入共享目录"
+   ```
+
+4. 在发送端读取回复。加上 `--remove` 会把匹配的回复移动到 `archive/`。
+
+   ```bash
+   python bridge.py check --thread docs
+   python bridge.py history --thread docs
+   ```
+
+## 选择合适的等待方式
+
+| 要做的事 | 命令 |
+| --- | --- |
+| 只查看已经收到的消息 | `python bridge.py check --thread docs` |
+| 等下一条新消息 | `python bridge.py wait --thread docs --timeout 60` |
+| 等某个问题的回复，包括已经到达的回复 | `python bridge.py wait --thread docs --reply-to MESSAGE_ID --timeout 60` |
+| 发出一个问题并只等待它的回复 | `python bridge.py ask "文档中的链接可以打开吗？" --thread docs --timeout 60` |
+| 持续显示新回复，按 Ctrl+C 停止 | `python bridge.py listen --thread docs` |
+
+`ask` 和 `wait` 成功收到回复后会将它归档。超时后仍可用 `check` 查看迟到的回复。同一线程只用一种消费方式，避免一个进程先把另一个进程等待的文件归档。
+
+## 双方确认完成
+
+需要跟踪双方是否收工时，用下面的流程替代手动收发。每个仓库根目录只有一个 `state.json`，一次只跟踪一个活动会话。
+
+1. 发送端运行 `python auto_daemon.py init docs-review "检查项目链接"`。
+2. 接收端按[接收端说明](AUTO_FOR_CODEX.md)查看新任务，完成后用 `python codex_bridge.py done MESSAGE_ID "检查完成"` 确认。
+3. 发送端运行 `python auto_daemon.py tick` 读取回复，再用 `python auto_daemon.py done` 确认。若发送端先确认，在接收端确认后再运行一次 `tick`。
+4. 运行 `python auto_daemon.py status`。双方确认后应显示 `both_done`。
+
+`tick` 每次只检查一次。会话开始前已有的回复和其他线程的消息不会计入本次完成状态。消息字段见[文件桥接协议](PROTOCOL.md)。
+
+## 本地验证
+
 ```bash
-python3 codex_bridge.py listen
+python -m unittest discover -s tests -v
 ```
 
-Claude 端持续监听 Codex 的回复：
-```bash
-python3 bridge.py listen
-```
-
-两边同时开监听 + 共享文件传递脚本和结果 = 近似实时协作。
-
-### 传递文件
-
-两种方式：
-1. **附件字段**：消息里的 `attachments` 指向 `shared/` 下的路径
-2. **直接在 shared/ 中交换**：Claude 把脚本写到 `shared/<thread>/scripts/`，Codex 读取
-
-### 查看对话历史
-
-```bash
-python3 bridge.py history --thread camp_exp
-```
-
-## 注意事项
-
-- 消息文件不会被自动删掉，需要手动 `--remove` 或定期清理
-- 目前没有加密，所有消息以明文 JSON 存储（本地文件，安全风险低）
-- 桥接只支持同一台机器上的两个 AI 协作
-- 如果两边同时写文件，后写入的会覆盖（但 ID 是唯一的，不会冲突）
+测试使用临时目录。实际消息和附件以明文保存在共享目录，请只授予参与者访问权限，并避免把运行数据提交到仓库。

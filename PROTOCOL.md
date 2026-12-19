@@ -3,8 +3,9 @@
 ## 目录结构
 
 ```
-F:\TEST\claude-codex-bridge\
-├── bridge.py          ← Claude 端脚本（在 Claude 的 bash 沙箱中运行）
+claude-codex-bridge/
+├── auto_daemon.py     ← 轮询与会话状态
+├── bridge.py          ← Claude 端命令
 ├── codex_bridge.py    ← Codex 端脚本（在 Codex 终端中运行）
 ├── PROTOCOL.md        ← 本文件（协议规范）
 ├── HOW_TO_USE.md      ← 使用指南
@@ -70,7 +71,8 @@ Claude                    Codex
   │  ←──── result ───────── │  (写 to-claude/msg_yyy.json, reply_to=msg_xxx)
   │  (读 to-claude/*.json)  │
   │                         │
-  │── done ──────────────→  │  (确认收到，任务结束)
+  │── done ──────────────→  │  (一方确认完成)
+  │  ←──── done ────────── │  (双方确认，轮询结束)
 ```
 
 ### 多轮对话流程
@@ -105,7 +107,10 @@ shared/
 
 ## 冲突处理
 
-由于是文件系统桥接，不存在真正的并发冲突。规则：
+同一线程请只启动一个消费端。并发读取、写入和归档可能互相干扰。
+
+- 同秒生成的 ID 后缀是随机值，文件名排序不能代替回复关联。
+- 轮询模式以会话开始时的收件箱为基线，通过线程和消息 ID 识别新回复。
 - 读取方只读取，不删除（除非带 `--remove` 或自动归档）
 - 写入方写完后不修改
 - 通过 `reply_to` 字段建立消息之间的关联
