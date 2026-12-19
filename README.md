@@ -36,9 +36,11 @@ Read a message, then reply using its ID:
 
 ```bash
 python codex_bridge.py read <message_id>
-python codex_bridge.py reply <message_id> "Review completed; findings are in shared/docs/review.md"
+python codex_bridge.py result <message_id> docs/review.md "Review completed"
 python bridge.py check
 ```
+
+Use an ID from your inbox in place of `<message_id>`. Save the report in `shared/docs/review.md` first. The attachment is a path relative to `shared/`. The command sends a reference and leaves the file in place.
 
 ## Polling and completion
 

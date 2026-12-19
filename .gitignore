@@ -9,7 +9,7 @@ to-claude/*.json
 archive/*.json
 
 # Shared user files (keep the directories but not user's project data)
-shared/*/
+shared/*
 
 # Logs
 logs/*.log

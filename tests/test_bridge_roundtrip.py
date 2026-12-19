@@ -1,6 +1,10 @@
 """Portable bridge regression tests: all files stay in a temporary directory."""
 import contextlib
 import io
+import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,6 +13,101 @@ from unittest.mock import patch
 import auto_daemon
 import bridge
 import codex_bridge
+
+
+class FreshCheckoutTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for module in (codex_bridge, auto_daemon):
+            shutil.copy(module.__file__, self.root)
+
+    def cli(self, *args, script="codex_bridge.py"):
+        result = subprocess.run(
+            [sys.executable, "-X", "utf8", script, *args], cwd=self.root,
+            capture_output=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def first_message(self, folder):
+        path, = (self.root / folder).glob("*.json")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_empty_inbox_and_first_question(self):
+        self.assertIn("No messages", self.cli("inbox"))
+        self.cli("ask", "检查结果")
+        message = self.first_message("to-claude")
+        self.assertEqual(message["type"], "question")
+        self.assertIsNone(message["reply_to"])
+        self.assertEqual(message["body"], "检查结果")
+
+    def test_attachment_command_preserves_reply_context(self):
+        inbox = self.root / "to-codex"
+        inbox.mkdir()
+        (inbox / "job.json").write_text(
+            json.dumps({"id": "job", "thread": "review"}), encoding="utf-8"
+        )
+        self.cli("result", "job", "review/检查 1.txt", "report", "ready")
+        msg = self.first_message("to-claude")
+        self.assertEqual(msg["attachments"], ["review/检查 1.txt"])
+        self.assertEqual(msg["reply_to"], "job")
+        self.assertEqual(msg["thread"], "review")
+        self.assertEqual(msg["type"], "result")
+        self.assertEqual(msg["body"], "report ready")
+
+    def state(self):
+        return json.loads((self.root / "state.json").read_text(encoding="utf-8"))
+
+    def daemon(self, *args):
+        self.cli(*args, script="auto_daemon.py")
+
+    def test_daemon_ignores_stale_and_unrelated_completion(self):
+        inbox = self.root / "to-claude"
+        inbox.mkdir()
+
+        def inject(mid, thread):
+            data = {"id": mid, "thread": thread, "type": "done", "body": "ok"}
+            (inbox / f"{mid}.json").write_text(json.dumps(data), encoding="utf-8")
+
+        inject("old", "review")
+        self.daemon("init", "review", "sample")
+        inject("unrelated", "another")
+        self.daemon("tick")
+        self.assertFalse(self.state()["codex_done"])
+        self.assertEqual(self.state()["message_count"], 1)
+        inject("msg_z", "review")
+        self.daemon("tick")
+        self.assertTrue(self.state()["codex_done"])
+        inject("msg_a", "review")  # suffixes are random within the same second
+        self.daemon("tick")
+        self.daemon("tick")
+        self.assertEqual(self.state()["message_count"], 3)
+
+    def test_claude_finishes_first(self):
+        self.daemon("init", "review", "sample")
+        self.daemon("done")
+        self.assertTrue(self.state()["active"])
+        self.assertEqual(self.state()["message_count"], 2)
+        self.cli("done", self.state()["last_msg_id"], "ok")
+        self.daemon("tick")
+        self.assertEqual(self.state()["phase"], "both_done")
+        self.assertFalse(self.state()["active"])
+
+    def test_first_daemon_task_and_completion(self):
+        self.cli("init", "review", "sample", script="auto_daemon.py")
+        msg = self.first_message("to-codex")
+        self.cli("done", msg["id"], "ok")
+        reply = self.first_message("to-claude")
+        self.assertEqual(reply["type"], "done")
+        self.assertEqual(reply["thread"], "review")
+        self.assertEqual(reply["attachments"], [])
+        self.daemon("tick")
+        self.daemon("done")
+        self.assertFalse(self.state()["active"])
+        self.assertEqual(self.state()["message_count"], 3)
+        self.assertEqual(self.state()["phase"], "both_done")
 
 
 class BridgeRoundTripTests(unittest.TestCase):

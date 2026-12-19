@@ -11,11 +11,7 @@ Codex Bridge Agent — 给 Codex 端用的桥接脚本
 这个脚本不自动执行AI任务——它只是帮 Codex 读消息、展示消息、
 和写回复。实际工作由用户告诉 Codex 来做。
 
-推荐工作流：
-  在 Codex 中打开 F:\TEST\claude-codex-bridge\ 作为工作目录，
-  然后对 Codex 说：
-    "检查 to-codex 文件夹里的 JSON 消息，按消息内容工作，
-     把结果写成 JSON 回复放到 to-claude 文件夹。
+请先审核收到的任务和文件引用，确认权限后再执行。
 
 使用方式：
   python3 codex_bridge.py inbox     ← 查看 Codex 收到的消息
@@ -50,23 +46,25 @@ def make_id():
 
 
 def list_inbox():
+    if not os.path.isdir(TO_CODEX):
+        return []
     files = sorted([f for f in os.listdir(TO_CODEX) if f.endswith(".json")])
     return [os.path.join(TO_CODEX, f) for f in files]
 
 
 def read_msg(fpath):
-    with open(fpath, "r", encoding="utf-8") as f:
+    with open(fpath, "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
-def write_reply(reply_to, body, msg_type="result", attachments=None):
+def write_reply(reply_to, body, msg_type="result", attachments=None, *, thread="default"):
     msg = {
         "id": make_id(),
         "from": "codex",
         "to": "claude",
         "type": msg_type,
         "reply_to": reply_to,
-        "thread": "default",
+        "thread": thread,
         "body": body,
         "attachments": attachments or [],
         "timestamp": now_iso()
@@ -78,6 +76,7 @@ def write_reply(reply_to, body, msg_type="result", attachments=None):
             if orig["id"] == reply_to:
                 msg["thread"] = orig.get("thread", "default")
                 break
+    os.makedirs(TO_CLAUDE, exist_ok=True)
     path = os.path.join(TO_CLAUDE, f"{msg['id']}.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(msg, f, ensure_ascii=False, indent=2)
@@ -109,8 +108,8 @@ def cmd_read(msg_id):
     return None
 
 
-def cmd_reply(reply_to, body, msg_type="result"):
-    msg, path = write_reply(reply_to, body, msg_type)
+def cmd_reply(reply_to, body, msg_type="result", attachments=None):
+    msg, path = write_reply(reply_to, body, msg_type, attachments=attachments)
     print(f"✅ Reply sent to Claude:")
     print(f"   ID:      {msg['id']}")
     print(f"   Type:    {msg_type}")
@@ -156,20 +155,7 @@ def cmd_listen(poll_interval=3):
 
 
 def cmd_ask(body, thread="default"):
-    msg = {
-        "id": make_id(),
-        "from": "codex",
-        "to": "claude",
-        "type": "question",
-        "reply_to": None,
-        "thread": thread,
-        "body": body,
-        "attachments": [],
-        "timestamp": now_iso()
-    }
-    path = os.path.join(TO_CLAUDE, f"{msg['id']}.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(msg, f, ensure_ascii=False, indent=2)
+    msg, _ = write_reply(None, body, "question", thread=thread)
     print(f"✅ Question sent to Claude: {msg['id']}")
 
 

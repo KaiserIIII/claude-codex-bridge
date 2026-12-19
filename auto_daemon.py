@@ -85,7 +85,7 @@ def init_state(thread, initial_task):
 # ── Message I/O ─────────────────────────────────────────────────────
 
 def list_new_messages(folder, since_id=None):
-    """Return messages newer than since_id (by file ordering)."""
+    """Read messages, retaining the optional ID filter for older callers."""
     if not os.path.isdir(folder):
         return []
     files = sorted([f for f in os.listdir(folder) if f.endswith(".json")])
@@ -116,6 +116,7 @@ def send_message(to_folder, body, thread, msg_type="task", reply_to=None, attach
         "attachments": attachments or [],
         "timestamp": now_iso()
     }
+    os.makedirs(to_folder, exist_ok=True)
     path = os.path.join(to_folder, f"{msg['id']}.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(msg, f, ensure_ascii=False, indent=2)
@@ -132,8 +133,13 @@ def cmd_init(thread, body):
         print(f"   Use 'reset' to clear or 'tick' to continue.")
         return
 
-    msg, path = send_message(TO_CODEX, body, thread, msg_type="task")
+    # Snapshot existing replies before the task becomes visible to a listener.
     state = init_state(thread, body)
+    state["seen_codex_ids"] = [
+        msg["id"] for _, msg in list_new_messages(TO_CLAUDE)
+        if msg.get("thread", "default") == thread
+    ]
+    msg, path = send_message(TO_CODEX, body, thread, msg_type="task")
     state["last_msg_id"] = msg["id"]
     state["message_count"] = 1
     save_state(state)
@@ -148,6 +154,22 @@ def cmd_init(thread, body):
     print(f"   → Run 'python3 auto_daemon.py tick' to check for replies")
 
 
+def pending_replies(state):
+    # UUID suffixes are random. A later message can sort before the last one.
+    seen = set(state.get("seen_codex_ids", []))
+    previous = state.get("last_codex_id") if "seen_codex_ids" not in state else None
+    pending = []
+    for path, msg in list_new_messages(TO_CLAUDE):
+        if msg.get("thread", "default") != state["thread"] or msg["id"] in seen:
+            continue
+        # Migrate conversations started by the original ID-based reader.
+        if previous is None or msg["id"] > previous:
+            pending.append((path, msg))
+        seen.add(msg["id"])
+    state["seen_codex_ids"] = sorted(seen)
+    return pending
+
+
 def cmd_tick(quiet=False):
     """Check for new messages from Codex. Update state. Return what happened."""
     state = load_state()
@@ -156,12 +178,7 @@ def cmd_tick(quiet=False):
             print("📭 No active conversation. Use 'init <thread> <task>' to start.")
         return {"action": "none", "state": state}
 
-    # Check for new messages from Codex
-    new_msgs = list_new_messages(TO_CLAUDE, since_id=state.get("last_codex_id"))
-    # Also update our tracking of our own sent messages
-    our_new = list_new_messages(TO_CODEX, since_id=state.get("last_msg_id"))
-    if our_new:
-        state["last_msg_id"] = our_new[-1][1]["id"]
+    new_msgs = pending_replies(state)
 
     if not new_msgs:
         if not quiet:
@@ -196,6 +213,10 @@ def cmd_tick(quiet=False):
             if not quiet:
                 print(f"\n   ✅ Codex says DONE.")
 
+        elif msg["type"] in ("task", "question"):
+            state["codex_done"] = False
+            state["claude_done"] = False
+
         results.append(msg)
 
     # Determine new phase
@@ -227,7 +248,7 @@ def cmd_tick(quiet=False):
 def cmd_reply(body, msg_type="task"):
     """Claude sends a reply to Codex."""
     state = load_state()
-    if not state:
+    if not state or not state.get("active"):
         print("❌ No active conversation. Use 'init' first.")
         return
 
@@ -238,29 +259,22 @@ def cmd_reply(body, msg_type="task"):
     state["message_count"] += 1
     state["phase"] = "waiting_for_codex"
     state["last_activity"] = now_iso()
-    # Sending a non-done message resets the done flags
+    state["claude_done"] = msg_type == "done"
     if msg_type != "done":
-        state["claude_done"] = False
         state["codex_done"] = False
+    elif state["codex_done"]:
+        state["phase"] = "both_done"
+        state["active"] = False
     save_state(state)
 
     print(f"✅ Reply sent to Codex: {msg['id']}")
     print(f"   Type:  {msg_type}")
-    print(f"   Phase: waiting_for_codex")
-    if msg_type == "done":
-        print(f"   → Waiting for Codex to also say done...")
+    print(f"   Phase: {state['phase']}")
 
 
 def cmd_claude_done():
-    """Claude says it's done with its part."""
-    state = load_state()
-    if not state:
-        print("❌ No active conversation.")
-        return
+    """Record completion in the same state update as the outgoing message."""
     cmd_reply("Claude has completed its work. Confirming done.", msg_type="done")
-    state["claude_done"] = True
-    save_state(state)
-    print(f"   Claude marked as done. Waiting for Codex confirmation...")
 
 
 def cmd_status():
@@ -285,11 +299,14 @@ def cmd_status():
     print()
 
     # Show pending messages
-    new = list_new_messages(TO_CLAUDE)
+    new = pending_replies(state) if state["active"] else []
     if new:
         print(f"  📬 {len(new)} unread message(s) from Codex. Run 'tick' to process.")
 
-    pending_codex = list_new_messages(TO_CODEX)
+    pending_codex = [
+        msg for _, msg in list_new_messages(TO_CODEX)
+        if msg.get("thread", "default") == state["thread"]
+    ]
     if pending_codex:
         print(f"  📤 {len(pending_codex)} outgoing message(s) to Codex.")
 
